@@ -1,11 +1,11 @@
 {
   "name": "sentinelai",
-  "displayName": "secure-dev-tool",
+  "displayName": "SentinelAI",
   "main": "./out/extension.js",
   "description": "AI-powered developer security tool",
   "version": "0.0.1",
   "engines": {
-    "vscode": "^1.110.0"
+    "vscode": "^1.107.0"
   },
   "categories": [
     "Other"
@@ -40,11 +40,18 @@
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
+    "test": "npm run compile && node --test test/*.test.cjs",
+    "test:host": "npm run compile && node test/run-host-tests.cjs",
+    "test:host:antigravity": "SENTINELAI_VSCODE_EXECUTABLE=antigravity npm run test:host",
+    "package": "vsce package",
     "watch": "tsc -watch -p ./"
   },
   "devDependencies": {
     "@types/node": "22.x",
-    "@types/vscode": "^1.110.0",
+    "@types/vscode": "^1.107.0",
+    "@vscode/test-electron": "^2.5.2",
+    "@vscode/vsce": "^3.9.2",
+    "mocha": "^11.8.0",
     "typescript": "^5.9.3"
   },
   "dependencies": {

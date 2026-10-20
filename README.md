@@ -16,6 +16,57 @@ Vatshal/
 The extension is primarily the client. The backend performs the security
 work.
 
+## Current extension capabilities and limitations
+
+The VS Code extension provides a Security Workbench in its existing report
+panel. Scanning is gated until a workspace folder is open and contains
+supported source files; the active editor does not need to be a source file.
+It discovers backend capabilities, collects an explicitly selected workspace
+profile, submits and polls bounded local scan jobs, requests cancellation, and
+displays findings, per-tool coverage, evidence, provenance, and limitations.
+Completed workflows automatically update `sentinelai-report.json` and
+`sentinelai-report.md` in the open project. The legacy scan, simulation, and
+project-validation commands are separate from the Workbench flow.
+
+Available profiles come from `GET /security/capabilities`;
+the backend response is authoritative. The current backend supports the
+source, dependencies, secrets, infrastructure, and comprehensive profiles.
+Dependency advisory lookup is opt-in and requires network access. Safe
+Simulation runs the scanner against synthetic fixtures, not the opened project.
+
+The extension requires the local backend at `http://localhost:3000`. Workspace
+content selected for a scan is sent to that local backend; review the selected
+profile and collection rules before scanning sensitive repositories. This is
+an early-stage local-first prototype, not a security certification. Runtime
+checks are bounded and may miss routes or authenticated behavior; coverage
+and limitations must be read with every result. VS Code-host acceptance has
+been run against a synthetic local fixture; that is not validation against your
+project's live app or evidence of complete attack-class coverage.
+
+For extension development, run `npm install`, then `npm test` (compilation
+and the extension's Node test suite), and press `F5` in VS Code to launch the
+Extension Development Host. Start the backend separately before using the
+Workbench.
+
+### Compatible editors and local package install
+
+SentinelAI uses the VS Code Extension API. Install the packaged VSIX in VS Code,
+Antigravity, or a compatible Codex-enabled VS Code editor. Build it with
+`npm run package`, then install `sentinelai-0.0.1.vsix` from that editor's
+Extensions view (Install from VSIX). Keep the SentinelAI extension enabled in
+the target editor; Codex or Antigravity is complementary, not a SentinelAI
+runtime dependency. The local SentinelAI backend at `http://localhost:3000`
+must still be started separately.
+
+This package targets the VS Code API engine `^1.107.0`. Antigravity 1.107.0
+installation and the Antigravity Extension Host smoke test have been verified
+locally. The focused host tests cover activation, the existing commands, and
+Workbench scan/report wiring against a synthetic local backend fixture; they
+do not exercise Safe Simulation or Project Validation end-to-end against an
+authorized app. Codex-specific workflow remains unverified. For another
+VS Code-compatible executable, set
+`SENTINELAI_VSCODE_EXECUTABLE=/absolute/path/to/editor npm run test:host`.
+
 ------------------------------------------------------------------------
 
 ## 1. What SentinelAI Does
@@ -72,6 +123,19 @@ Important:
 ------------------------------------------------------------------------
 
 # 2. Current Components
+
+The extension provides separate actions for **Workspace scan** and **Validate
+a running local project**. Safe Simulation remains an existing developer
+self-test against controlled fixtures; it is not static analysis, not a scan
+of the opened project, and not proof that the project is vulnerable. The
+paired SQL lab is a backend regression test for vulnerable/fixed behavior and
+Docker isolation, not a normal user-facing capability. It is run through the
+documented Docker test command when changing the lab/scanner pipeline.
+
+The extension-host test is available via `npm run test:host`. The currently
+verified host test checks extension activation, existing commands, and opening
+the panel; it does not automate clicking through a live backend scan or prove
+the complete visual/webview flow.
 
 ## VS Code extension
 

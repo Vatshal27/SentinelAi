@@ -181,4 +181,10 @@ export interface ProjectFile {
 export interface ProjectAnalysisResponse {
   findings: Finding[];
   filesScanned: number;
-} 
+  scannerCoverage?: {
+    status?: string;
+    reason?: string;
+    filesScanned?: number;
+    tools?: Record<string, { status?: string; exitCode?: number; diagnostics?: string }>;
+  };
+}

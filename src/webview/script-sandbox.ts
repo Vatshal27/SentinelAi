@@ -66,7 +66,11 @@ export function getWebviewScriptSandbox(): string {
       ).length;
 
     const executed =
-      attacks.length;
+      report.coverage?.executed ?? attacks.filter(attack => attack.execution === 'executed' || (attack.execution !== 'skipped' && attack.executed !== false && Number.isInteger(attack.response?.statusCode))).length;
+
+    const skipped = report.coverage?.skipped ?? attacks.filter(attack => attack.execution === 'skipped' || attack.executed === false).length;
+    const notApplicable = report.coverage?.notApplicable ?? validations.filter(v => v.result === 'not_applicable').length;
+    const coverageIncomplete = skipped > 0 || notApplicable > 0 || validations.some(v => v.result === 'inconclusive' || v.result === 'failed') || report.coverage?.unknown > 0 || report.coverage?.failed > 0;
 
     let html =
       '<div style="margin-top:20px;padding-top:16px;border-top:2px solid var(--vscode-panel-border)">';
@@ -111,8 +115,10 @@ export function getWebviewScriptSandbox(): string {
           '</div>';
       } else {
         html +=
-          '<div style="padding:12px;background:rgba(35,209,139,.15);color:#23d18b;border:1px solid rgba(35,209,139,.4);border-radius:6px;font-weight:700;text-align:center">' +
-          '✓ VALIDATION COMPLETE: No vulnerabilities were detected in the runtime checks performed.' +
+          '<div style="padding:12px;background:rgba(204,167,0,.15);color:#cca700;border:1px solid rgba(204,167,0,.4);border-radius:6px;font-weight:700;text-align:center">' +
+          (coverageIncomplete
+            ? '⚠ VALIDATION PARTIAL: No runtime vulnerabilities were confirmed in executed checks. ' + skipped + ' probe(s) were skipped or not applicable; untested areas are unknown.'
+            : 'VALIDATION COMPLETE: No vulnerabilities were detected in the runtime checks performed. This is not a security certification.') +
           '</div>';
       }
     }
@@ -261,7 +267,7 @@ export function getWebviewScriptSandbox(): string {
       '</div>';
 
     html +=
-      '<div class="validation-summary">';
+      '<div class="validation-summary' + (isProjectValidation ? ' validation-summary-detailed' : '') + '">';
 
     if (isSimulation) {
       html +=
@@ -311,6 +317,12 @@ export function getWebviewScriptSandbox(): string {
 
       html +=
         '<div class="validation-stat">' +
+        '<div class="validation-stat-value">' + skipped + '</div>' +
+        '<div class="validation-stat-label">Skipped</div>' +
+        '</div>';
+
+      html +=
+        '<div class="validation-stat">' +
         '<div class="validation-stat-value" style="color:#f14c4c">' +
         confirmed +
         '</div>' +
@@ -339,6 +351,24 @@ export function getWebviewScriptSandbox(): string {
         notReproduced +
         '</div>' +
         '<div class="validation-stat-label">Not Reproduced</div>' +
+        '</div>';
+
+      html +=
+        '<div class="validation-stat">' +
+        '<div class="validation-stat-value">' + notApplicable + '</div>' +
+        '<div class="validation-stat-label">Not Applicable</div>' +
+        '</div>';
+
+      html +=
+        '<div class="validation-stat">' +
+        '<div class="validation-stat-value" style="color:#cca700">' + (report.coverage?.unknown || 0) + '</div>' +
+        '<div class="validation-stat-label">Unknown execution</div>' +
+        '</div>';
+
+      html +=
+        '<div class="validation-stat">' +
+        '<div class="validation-stat-value">' + (report.coverage?.planned ?? attacks.length) + '</div>' +
+        '<div class="validation-stat-label">Planned probes</div>' +
         '</div>';
 
       html +=
@@ -585,13 +615,26 @@ export function getWebviewScriptSandbox(): string {
             '<div class="evidence-content">' +
             esc(
               JSON.stringify(
-                attack.response,
+                { statusCode: attack.response.statusCode, contentType: attack.response.contentType, bodyLength: attack.response.bodyLength, bodyPreview: attack.response.bodyPreview ? '[omitted from report]' : undefined },
                 null,
                 2
               )
             ) +
             '</div>' +
             '</div>';
+        }
+
+        if (Array.isArray(attack.sensitiveData) && attack.sensitiveData.length) {
+          html += '<div class="evidence-box"><div class="evidence-title">Observed sensitive data (masked)</div>';
+          attack.sensitiveData.forEach(item => {
+            html += '<div class="evidence-content">' +
+              esc(item.dataType || 'Sensitive data') + ' · ' +
+              esc(item.fieldPath || item.location || 'response') + ' · ' +
+              esc(item.maskedValue || '[REDACTED]') +
+              (item.valueLength ? ' (' + esc(String(item.valueLength)) + ' chars)' : '') +
+              '</div>';
+          });
+          html += '</div>';
         }
 
         if (

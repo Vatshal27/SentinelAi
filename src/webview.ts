@@ -9,6 +9,7 @@ import { getWebviewScriptInteractions } from './webview/script-interactions';
 import { getWebviewScriptValidation } from './webview/script-validation';
 import { getWebviewScriptSandbox } from './webview/script-sandbox';
 import { getWebviewScriptHelpers } from './webview/script-helpers';
+import { getWebviewScriptWorkbench } from './webview/script-workbench';
 export function getWebviewHtml(): string {
   const script=[
     getWebviewScriptCore(),
@@ -19,7 +20,8 @@ export function getWebviewHtml(): string {
     getWebviewScriptInteractions(),
     getWebviewScriptValidation(),
     getWebviewScriptSandbox(),
-    getWebviewScriptHelpers()
+    getWebviewScriptHelpers(),
+    getWebviewScriptWorkbench()
   ].join('\n');
   return `<!DOCTYPE html>
 <html lang="en" data-sentinel-theme="dark">

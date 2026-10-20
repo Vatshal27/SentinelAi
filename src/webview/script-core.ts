@@ -12,12 +12,7 @@ let selectedRuntime = null;
 vscode.postMessage({
   type: 'ready'
 });
-document
-  .getElementById('btn-scan')
-  .addEventListener(
-    'click',
-    triggerScan
-  );
+document.getElementById('btn-scan')?.addEventListener('click', triggerScan);
 function setScanButtonState(scanning) {
   const button=document.getElementById('btn-scan');
   if (!button) {
@@ -144,12 +139,29 @@ window.addEventListener(
         msg.findings || [];
       const filesScanned =
         msg.filesScanned || 0;
+      const scannerCoverage = Array.isArray(msg.coverage) ? msg.coverage.find(item => item.check === 'source') : undefined;
+      if (scannerCoverage && scannerCoverage.status !== 'tested' && scannerCoverage.status !== 'complete') {
+        const failedTools = Object.entries(scannerCoverage.tools || {}).filter(([,tool]) => tool.status !== 'complete')
+          .map(([name,tool]) => name + ': ' + (tool.status || 'unknown') + (tool.exitCode !== undefined ? ' (exit ' + tool.exitCode + ')' : ''));
+        findings.push({ type: 'Static scanner coverage incomplete', severity: 'Medium', file: 'workspace', line: '', explanation: [scannerCoverage.reason || 'One or more configured static scanners did not complete. Empty findings must not be interpreted as a clean scan.', ...failedTools].join(' · '),
+          attackStory: [], fix: 'Review per-tool coverage below and resolve failed scanners before treating this scan as complete.' });
+      }
       lastFindings =
         findings;
       renderResults(
         findings,
         filesScanned
       );
+      return;
+    }
+    if (msg.type === 'workbenchProjectReportUpdated') {
+      const status = document.getElementById('workbench-save-status');
+      if (status) status.textContent = 'Project report updated: ' + msg.path;
+      return;
+    }
+    if (msg.type === 'workbenchProjectReportError') {
+      const status = document.getElementById('workbench-save-status');
+      if (status) status.textContent = 'Report was not updated: ' + msg.message;
       return;
     }
     if (
