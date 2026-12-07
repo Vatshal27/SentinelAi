@@ -14,7 +14,8 @@ function harness() {
     create: async body => { requests.push(body); return { id: 'job-1', kind: body.kind, status: 'queued', events: [] }; },
     get: async () => ({ id: 'job-1', kind: 'scan', status: 'completed', events: [{ sequence: 1, stage: 'analysis', status: 'completed', description: 'Done' }], result: { findings: [], coverage: [{ id: 'source', status: 'completed' }] } }),
 
-    cancel: async () => ({ id: 'job-1', kind: 'scan', status: 'cancelled', events: [] })
+    cancel: async () => ({ id: 'job-1', kind: 'scan', status: 'cancelled', events: [] }),
+    startRuntimeValidation: async id => { requests.push({ runtimeStart: id }); }
   };
   const controller = new (workbench().SecurityWorkbenchController)({ api, collect: async () => [{ path: 'index.ts', content: 'source' }], emit: message => messages.push(message), schedule: fn => { timers.set(++next, fn); return next; }, unschedule: id => timers.delete(id) });
   return { controller, api, messages, requests, timers, tick: async () => { const [id, fn] = timers.entries().next().value; timers.delete(id); await fn(); } };

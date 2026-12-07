@@ -6,7 +6,7 @@ const { createRuntimeReport } = require('../out/webview/runtime-report.js');
 test('runtime coverage derives per-type planned/executed/skipped/failed/unknown counts', () => {
   const report = createRuntimeReport({ target: { url: 'http://127.0.0.1:8080/' }, attacks: [
     { id: 'a1', attackType: 'security_headers', status: 'success', executed: true, response: { statusCode: 200 } },
-    { id: 'a2', attackType: 'security_headers', status: 'not_applicable', execution: 'skipped', executed: false },
+    { id: 'a2', attackType: 'security_headers', status: 'success', execution: 'skipped', executed: false, runtimeVerdict: 'not_applicable' },
     { id: 'b1', attackType: 'idor', status: 'failed' },
     { id: 'c1', attackType: 'ssrf' },
   ], validations: [
@@ -15,13 +15,15 @@ test('runtime coverage derives per-type planned/executed/skipped/failed/unknown 
     { attackId: 'b1', attackType: 'idor', result: 'failed' },
   ] });
   assert.deepEqual(report.coverage.slice(-3), [
-    { check: 'attack type: security_headers', status: 'tested', count: 1, planned: 2, executed: 1, skipped: 1, failed: 0, unknown: 0, notApplicable: 1,
+    { check: 'attack type: security_headers', status: 'tested', count: 1, planned: 2, executed: 1, skipped: 0, failed: 0, unknown: 0, notApplicable: 1,
       reason: 'Counts are per recorded probe; unlisted application routes/behaviors were not assessed.' },
     { check: 'attack type: idor', status: 'failed', count: 0, planned: 1, executed: 0, skipped: 0, failed: 1, unknown: 0, notApplicable: 0,
       reason: 'Counts are per recorded probe; unlisted application routes/behaviors were not assessed.' },
     { check: 'attack type: ssrf', status: 'inconclusive', count: 0, planned: 1, executed: 0, skipped: 0, failed: 0, unknown: 1, notApplicable: 0,
       reason: 'Counts are per recorded probe; unlisted application routes/behaviors were not assessed.' },
   ]);
+  assert.equal(report.summary.notApplicable, 1);
+  assert.equal(report.summary.skippedProbes, 0);
 });
 
 test('runtime adapter removes response/evidence body and secret header values while preserving exposure indicators', () => {

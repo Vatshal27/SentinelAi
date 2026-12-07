@@ -11,13 +11,86 @@ type ReportSectionRun = Omit<ProjectReportRun, 'status'> & { status: 'completed'
 
 export interface ProjectReport {
   format: 'sentinelai-project-report';
-  schemaVersion: 2;
+  schemaVersion: 3;
   createdAt: string;
   updatedAt: string;
+  retentionDays: number;
+  baseline?: {
+    updatedAt: string;
+    counts: { current: number; added: number; resolved: number; unchanged: number };
+    added: string[];
+    resolved: string[];
+  };
   sections: Record<ProjectReportSection, ProjectReportRun>;
 }
 
 const SECTION_NAMES: ProjectReportSection[] = ['staticAnalysis', 'llmAnalysis', 'safeSimulation', 'projectValidation'];
+export const DEFAULT_REPORT_RETENTION_DAYS = 30;
+
+function findingKeys(report: ProjectReport): Set<string> {
+  const keys = new Set<string>();
+  for (const section of ['staticAnalysis', 'projectValidation'] as const) {
+    const run = report.sections[section];
+    if (run?.status !== 'completed' || !run.result) continue;
+    const result = run.result;
+    const candidates = Array.isArray(result.findings) ? result.findings : Array.isArray(result.attacks) ? result.attacks : [];
+    for (const item of candidates) {
+      if (!item || typeof item !== 'object') continue;
+      const value = item as Record<string, unknown>;
+      const type = String(value.ruleId || value.check_id || value.type || value.attackType || 'finding');
+      const location = String(value.file || value.path || value.url || value.target || '');
+      const line = String(value.line || value.startLine || '');
+      keys.add([section, type, location, line].join('|'));
+    }
+  }
+  return keys;
+}
+
+export function compareProjectReport(current: ProjectReport, previous: ProjectReport, updatedAt = new Date().toISOString()): ProjectReport['baseline'] {
+  const currentKeys = findingKeys(current);
+  const previousKeys = findingKeys(previous);
+  const added = [...currentKeys].filter(key => !previousKeys.has(key)).sort();
+  const resolved = [...previousKeys].filter(key => !currentKeys.has(key)).sort();
+  const unchanged = [...currentKeys].filter(key => previousKeys.has(key)).length;
+  return { updatedAt, counts: { current: currentKeys.size, added: added.length, resolved: resolved.length, unchanged }, added, resolved };
+}
+
+export function compareFindings(currentFindings: unknown, previousFindings: unknown, updatedAt = new Date().toISOString()): NonNullable<ProjectReport['baseline']> {
+  const toKeys = (items: unknown): Set<string> => new Set((Array.isArray(items) ? items : []).filter(item => item && typeof item === 'object').map((raw: any) => [String(raw.ruleId || raw.check_id || raw.type || raw.attackType || raw.id || 'finding'), String(raw.file || raw.path || raw.url || raw.target || ''), String(raw.line || raw.start?.line || '')].join('|')));
+  const current = toKeys(currentFindings);
+  const previous = toKeys(previousFindings);
+  const added = [...current].filter(key => !previous.has(key)).sort();
+  const resolved = [...previous].filter(key => !current.has(key)).sort();
+  const unchanged = [...current].filter(key => previous.has(key)).length;
+  return { updatedAt, counts: { current: current.size, added: added.length, resolved: resolved.length, unchanged }, added, resolved };
+}
+
+export function createSarifReport(report: ProjectReport): Record<string, unknown> {
+  const results: Record<string, unknown>[] = [];
+  const rules = new Map<string, Record<string, unknown>>();
+  for (const section of ['staticAnalysis', 'projectValidation'] as const) {
+    const run = report.sections[section];
+    if (run?.status !== 'completed' || !run.result) continue;
+    const items = Array.isArray(run.result.findings) ? run.result.findings : [];
+    for (const raw of items) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Record<string, any>;
+      const ruleId = String(item.ruleId || item.id || item.check_id || item.type || 'sentinelai.finding');
+      rules.set(ruleId, { id: ruleId, name: String(item.type || item.title || ruleId) });
+      const level = String(item.severity || '').toLowerCase();
+      const artifactPath = String(item.file || item.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      const lineNumber = Number(item.line || item.start?.line || 1);
+      results.push({
+        ruleId,
+        level: ['critical', 'high', 'error'].includes(level) ? 'error' : ['medium', 'warning'].includes(level) ? 'warning' : 'note',
+        message: { text: String(item.message || item.explanation || item.rationale || item.type || 'SentinelAI finding') },
+        ...(artifactPath ? { locations: [{ physicalLocation: { artifactLocation: { uri: artifactPath }, region: { startLine: Number.isFinite(lineNumber) && lineNumber > 0 ? lineNumber : 1 } } }] } : {}),
+        properties: { sourceSection: section, cwe: item.cwe || item.metadata?.cwe || undefined },
+      });
+    }
+  }
+  return { $schema: 'https://json.schemastore.org/sarif-2.1.0.json', version: '2.1.0', runs: [{ tool: { driver: { name: 'SentinelAI', informationUri: 'https://github.com/', rules: [...rules.values()] } }, results }] };
+}
 
 function emptySections(updatedAt: string): Record<ProjectReportSection, ProjectReportRun> {
   return Object.fromEntries(SECTION_NAMES.map(section => [section, {
@@ -29,7 +102,7 @@ function emptySections(updatedAt: string): Record<ProjectReportSection, ProjectR
 
 function fromLegacy(existing: Record<string, unknown>, updatedAt: string): ProjectReport {
   const report: ProjectReport = {
-    format: 'sentinelai-project-report', schemaVersion: 2,
+    format: 'sentinelai-project-report', schemaVersion: 3, retentionDays: DEFAULT_REPORT_RETENTION_DAYS,
     createdAt: typeof existing.createdAt === 'string' ? existing.createdAt : updatedAt,
     updatedAt: typeof existing.updatedAt === 'string' ? existing.updatedAt : updatedAt,
     sections: emptySections(updatedAt),
@@ -43,6 +116,8 @@ function fromLegacy(existing: Record<string, unknown>, updatedAt: string): Proje
   copy('staticAnalysis', 'workspaceScan');
   copy('safeSimulation', 'safeSimulation');
   copy('projectValidation', 'projectValidation');
+  const legacyRecord = existing as Record<string, unknown>;
+  if (legacyRecord.baseline && typeof legacyRecord.baseline === 'object') report.baseline = legacyRecord.baseline as ProjectReport['baseline'];
   const scan = report.sections.staticAnalysis.result;
   if (scan) {
     const llm = scan.llm && typeof scan.llm === 'object' ? scan.llm as Record<string, unknown> : {};
@@ -71,9 +146,11 @@ export function renderProjectReportMarkdown(report: ProjectReport): string {
     `- Schema: ${report.schemaVersion}`,
     `- Created: ${report.createdAt}`,
     `- Updated: ${report.updatedAt}`,
+    `- Retention preference: ${report.retentionDays || DEFAULT_REPORT_RETENTION_DAYS} days (informational; no automatic report deletion)`,
     '',
     '> Findings are best-effort indicators, not a security certification. A section marked skipped was not assessed.', '',
   ];
+  if (report.baseline) lines.push('## Baseline comparison', '', `Compared with prior completed static/runtime snapshot: ${report.baseline.updatedAt}`, '', ...table(['Current', 'Added', 'Resolved', 'Unchanged'], [[report.baseline.counts.current, report.baseline.counts.added, report.baseline.counts.resolved, report.baseline.counts.unchanged]]));
   const titles: Record<ProjectReportSection, string> = {
     staticAnalysis: 'Static analysis', llmAnalysis: 'LLM analysis',
     safeSimulation: 'Safe Simulation', projectValidation: 'Project Validation',
@@ -162,7 +239,7 @@ export function renderProjectReportMarkdown(report: ProjectReport): string {
         lines.push('#### Results by probe type', '', ...table(['Probe / fixture', 'Planned', 'Executed', 'Skipped', 'Not applicable', 'Failed', 'Unknown', 'Confirmed', 'Exposure', 'Notes'], [...groups.entries()].map(([name, g]) => [name, g.planned, g.executed, g.skipped, g.notApplicable, g.failed, g.unknown, section === 'safeSimulation' ? '—' : g.confirmed, g.observed, g.rationale])));
       }
       if (uniqueLeaks.length) {
-        lines.push('#### Observed data exposure (masked)', '', ...table(['Category', 'Data type', 'Location', 'Masked sample', 'Occurrences'], uniqueLeaks.map(item => [item.category || 'sensitive data', item.dataType || 'unspecified', item.fieldPath || item.location || 'response', item.maskedValue || '[value withheld]', leakItems.filter(other => other.dataType === item.dataType && (other.fieldPath || other.location) === (item.fieldPath || item.location)).length])));
+        lines.push('#### Observed data exposure (masked)', '', ...table(['Category', 'Data type', 'Endpoint', 'Location', 'Masked sample', 'Remediation', 'Occurrences'], uniqueLeaks.map(item => [item.category || 'sensitive data', item.dataType || 'unspecified', item.endpoint || 'response', item.fieldPath || item.location || 'response', item.maskedValue || '[value withheld]', item.remediation || 'Restrict access and minimize response data.', leakItems.filter(other => other.dataType === item.dataType && (other.fieldPath || other.location) === (item.fieldPath || item.location)).length])));
       }
       if (section === 'safeSimulation') lines.push('**Interpretation:** fixtures deliberately contain synthetic vulnerable behavior and test SentinelAI’s detection pipeline. They do not test or establish vulnerabilities in this workspace.', '');
       else lines.push('**Interpretation:** validation is limited to the explicitly executed probes and discovered routes. “Not reproduced” is not proof of safety; skipped, inapplicable, failed, and unknown checks are not negative results.', '');
@@ -208,19 +285,19 @@ export function recordReportFailure(report: ProjectReport, section: ProjectRepor
 export function mergeProjectReport(existing: unknown, section: ProjectReportSection, result: Record<string, unknown>, updatedAt = new Date().toISOString()): ProjectReport {
   let report: ProjectReport;
   if (existing === null || existing === undefined) {
-    report = { format: 'sentinelai-project-report', schemaVersion: 2, createdAt: updatedAt, updatedAt, sections: emptySections(updatedAt) };
+    report = { format: 'sentinelai-project-report', schemaVersion: 3, createdAt: updatedAt, updatedAt, retentionDays: DEFAULT_REPORT_RETENTION_DAYS, sections: emptySections(updatedAt) };
   } else {
     const candidate = existing as Record<string, unknown>;
-    if (typeof candidate !== 'object' || candidate.format !== 'sentinelai-project-report' || ![1, 2].includes(candidate.schemaVersion as number)) {
+    if (typeof candidate !== 'object' || candidate.format !== 'sentinelai-project-report' || ![1, 2, 3].includes(candidate.schemaVersion as number)) {
       throw new Error('The existing sentinelai-report.json is not a supported SentinelAI report; it was left unchanged.');
     }
-    if (candidate.schemaVersion === 1) report = fromLegacy(candidate, updatedAt);
+    if (candidate.schemaVersion === 1 || candidate.schemaVersion === 2) report = fromLegacy(candidate, updatedAt);
     else {
       const sections = candidate.sections as Record<string, ProjectReportRun> | undefined;
       if (!sections || !SECTION_NAMES.every(name => sections[name] && ['completed', 'skipped', 'running'].includes(sections[name].status))) {
         throw new Error('The existing SentinelAI report has invalid workflow sections; it was left unchanged.');
       }
-      report = candidate as unknown as ProjectReport;
+      report = { ...candidate, schemaVersion: 3, retentionDays: Number(candidate.retentionDays) || DEFAULT_REPORT_RETENTION_DAYS } as unknown as ProjectReport;
     }
   }
   const skipped = result.status === 'skipped';
@@ -232,4 +309,14 @@ export function mergeProjectReport(existing: unknown, section: ProjectReportSect
     : { status: 'completed', updatedAt, result };
   report.updatedAt = updatedAt;
   return report;
+}
+
+
+export function withBaseline(current: ProjectReport, previous: ProjectReport, updatedAt = new Date().toISOString()): ProjectReport {
+  return { ...current, baseline: compareProjectReport(current, previous, updatedAt) };
+}
+
+export function updateReportRetention(report: ProjectReport, retentionDays: number): ProjectReport {
+  if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 365) throw new RangeError('Report retention must be from 1 to 365 days.');
+  return { ...report, retentionDays };
 }

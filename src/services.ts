@@ -97,6 +97,9 @@ export const securityAPI: SecurityAPI = {
     const response = await axios.delete(`${SERVER_URL}/security/jobs/${encodeURIComponent(id)}`, securityRequestOptions);
     return response.data.job;
   },
+  async startRuntimeValidation(id) {
+    await axios.post(`${SERVER_URL}/security/jobs/${encodeURIComponent(id)}/project-validation/start`, {}, securityRequestOptions);
+  },
 };
 
 export async function collectWorkspaceFiles(options: { securityProfile?: SecurityProfile } = {}): Promise<ProjectFile[]> {

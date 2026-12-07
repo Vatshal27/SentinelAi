@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { mergeProjectReport, completeProjectReport, recordReportFailure, renderProjectReportMarkdown } = require('../out/project-report.js');
+const { mergeProjectReport, completeProjectReport, recordReportFailure, renderProjectReportMarkdown, compareProjectReport, compareFindings, createSarifReport, updateReportRetention } = require('../out/project-report.js');
 
 test('single workflow creates all four sections with skipped reasons; static and simulation produce one JSON/Markdown report', () => {
   const report = completeProjectReport(mergeProjectReport(null, 'staticAnalysis', {
@@ -8,7 +8,7 @@ test('single workflow creates all four sections with skipped reasons; static and
     coverage: [{ check: 'source', status: 'tested', reason: 'Semgrep ran' }],
     provenance: { mode: 'workspace-source-analysis' },
   }, '2026-10-18T01:00:00.000Z'), '2026-10-18T01:00:00.000Z');
-  assert.equal(report.schemaVersion, 2);
+  assert.equal(report.schemaVersion, 3);
   assert.deepEqual(Object.keys(report.sections).sort(), ['llmAnalysis', 'projectValidation', 'safeSimulation', 'staticAnalysis']);
   assert.equal(report.sections.staticAnalysis.status, 'completed');
   assert.equal(report.sections.llmAnalysis.status, 'skipped');
@@ -68,6 +68,26 @@ test('Safe Simulation and Project Validation render detailed aligned coverage an
   assert.doesNotMatch(md, /SECRET_BODY_MARKER/);
 });
 
+test('baseline compares project and runtime findings; SARIF maps rule locations; retention validates supported range', () => {
+  const previous = completeProjectReport(mergeProjectReport(null, 'staticAnalysis', { findings: [
+    { id: 'keep', type: 'SQLi', file: 'src/a.js', line: 3 },
+    { id: 'gone', type: 'XSS', file: 'src/b.js', line: 7 },
+  ] }, '2026-10-20T00:00:00.000Z'));
+  const current = completeProjectReport(mergeProjectReport(null, 'staticAnalysis', { findings: [
+    { id: 'keep', type: 'SQLi', file: 'src/a.js', line: 3 },
+    { id: 'new', type: 'Command Injection', file: 'src/c.js', line: 9, severity: 'HIGH', message: 'unsafe exec' },
+  ] }, '2026-10-21T00:00:00.000Z'));
+  const delta = compareProjectReport(current, previous, '2026-10-21T01:00:00.000Z');
+  assert.deepEqual(delta.counts, { current: 2, added: 1, resolved: 1, unchanged: 1 });
+  assert.deepEqual(compareFindings([{ check_id: 'sqli', url: 'http://127.0.0.1/item' }], [], '2026-10-21T02:00:00.000Z').counts, { current: 1, added: 1, resolved: 0, unchanged: 0 });
+  const sarif = createSarifReport(current);
+  assert.equal(sarif.version, '2.1.0');
+  assert.equal(sarif.runs[0].results[1].level, 'error');
+  assert.equal(sarif.runs[0].results[1].locations[0].physicalLocation.artifactLocation.uri, 'src/c.js');
+  assert.throws(() => updateReportRetention(current, 0), /1 to 365/);
+  assert.equal(updateReportRetention(current, 45).retentionDays, 45);
+});
+
 test('existing foreign JSON report remains protected; legacy schema migrates to four sections', () => {
   assert.throws(() => mergeProjectReport({ owner: 'project' }, 'staticAnalysis', {}), /left unchanged/);
   const legacy = { format: 'sentinelai-project-report', schemaVersion: 1, createdAt: 'old', updatedAt: 'old', runs: {
@@ -75,7 +95,7 @@ test('existing foreign JSON report remains protected; legacy schema migrates to 
     safeSimulation: { updatedAt: 'b', result: { passed: true } },
   } };
   const migrated = completeProjectReport(mergeProjectReport(legacy, 'projectValidation', { findings: [] }));
-  assert.equal(migrated.schemaVersion, 2);
+  assert.equal(migrated.schemaVersion, 3);
   assert.equal(migrated.sections.staticAnalysis.status, 'completed');
   assert.equal(migrated.sections.safeSimulation.status, 'completed');
   assert.equal(migrated.sections.llmAnalysis.status, 'skipped');

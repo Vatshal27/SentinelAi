@@ -125,13 +125,13 @@ test('sandbox report renderer displays exact planned/executed/skipped counts wit
   assert.match(source, /not a security certification/);
 });
 
-test('primary workbench separates workspace scans from runtime validation and omits the removed diagnostic lab', () => {
+test('primary workbench exposes separate scan, validation, and Safe Simulation workflows', () => {
   const { getWebviewBody } = require('../out/webview/body.js');
   const body = getWebviewBody();
   assert.match(body, /Run workspace scan/i);
   assert.match(body, /Validate local project/i);
-  assert.doesNotMatch(body, /Safe Simulation/);
-  assert.doesNotMatch(body, /workbench-lab|diagnostic self-test/i);
+  assert.match(body, /Safe Simulation/);
+  assert.match(body, /workbench-simulation-start/);
   assert.match(body, /sentinelai-report\.json and sentinelai-report\.md/);
   assert.doesNotMatch(body, /id="btn-scan"/);
 });
@@ -146,4 +146,51 @@ test('workbench reports that completed results are automatically persisted in th
   assert.equal(messages[0].type, 'workbenchReady');
   listeners.message({ data: { type: 'workbenchProjectReportUpdated', path: 'sentinelai-report.json', updatedAt: '2026-10-18T00:00:00.000Z' } });
   assert.match(nodes['workbench-save-status'].textContent, /sentinelai-report\.json/);
+});
+
+test('authorized auto-validation starts from the static checkpoint while LLM review is still running', () => {
+  const ids = ['workbench-profile','workbench-status','workbench-output','workbench-runtime-status','workbench-runtime-output','workbench-runtime-consent','workbench-runtime-auto','workbench-start','workbench-cancel','workbench-save-status','workbench-network','workbench-limitations','workbench-project-state','workbench-runtime','workbench-report-retention','workbench-report-retention-save','workbench-report-sarif','workbench-report-delete','workbench-simulation-start','workbench-simulation-status','workbench-simulation-output'];
+  const nodes = Object.fromEntries(ids.map(id => [id, createNode()]));
+  const listeners = {}; const messages = [];
+  nodes['workbench-runtime-consent'].checked = true;
+  nodes['workbench-runtime-auto'].checked = true;
+  const document = { getElementById: id => nodes[id], createElement: tag => createNode(tag), addEventListener() {} };
+  const window = { addEventListener: (name, fn) => { listeners[name] = fn; } };
+  vm.runInNewContext(getWebviewScriptWorkbench(), { document, window, vscode: { postMessage: msg => messages.push(msg) }, Blob: class {}, URL: { createObjectURL: () => 'blob:test', revokeObjectURL() {} } });
+  listeners.message({ data: { type: 'workbenchWorkspaceState', workspace: { ready: true, projectFiles: 2 } } });
+  nodes['workbench-runtime'].disabled = false;
+  listeners.message({ data: { type: 'workbenchJob', job: { id: 'job-live', kind: 'scan', status: 'running', events: [], result: { findings: [], llmEnabled: true, llmReason: 'Local LLM analysis is running.' } } } });
+  assert.equal(messages.at(-1).type, 'workbenchRuntimeRequest');
+  assert.equal(messages.at(-1).scanResult.llmReason, 'Local LLM analysis is running.');
+  assert.equal(nodes['workbench-runtime-auto'].checked, false, 'auto-start is one-shot');
+});
+
+test('Workbench permits authorized Project Validation without a scan and exposes Safe Simulation separately', async () => {
+  const workbenchRuntime = createNode('button'); workbenchRuntime.disabled = true;
+  const ids = ['workbench-profile','workbench-status','workbench-output','workbench-runtime-status','workbench-runtime-output','workbench-runtime-consent','workbench-start','workbench-cancel','workbench-save-status','workbench-network','workbench-limitations','workbench-project-state','workbench-simulation-start','workbench-simulation-status','workbench-simulation-output'];
+  const nodes = Object.fromEntries(ids.map(id => [id, createNode()])); nodes['workbench-runtime'] = workbenchRuntime;
+  const messages = [], listeners = {};
+  const document = { getElementById: id => nodes[id], createElement: tag => createNode(tag), addEventListener() {} };
+  const window = { addEventListener: (name, fn) => { listeners[name] = fn; } };
+  vm.runInNewContext(getWebviewScriptWorkbench(), { document, window, vscode: { postMessage: msg => messages.push(msg) }, Date });
+  assert.equal(nodes['workbench-runtime'].disabled, true, 'Project Validation requires a ready workspace and explicit authorization');
+  listeners.message({ data: { type: 'workbenchWorkspaceState', workspace: { ready: true, projectFiles: 2 } } });
+  nodes['workbench-runtime-consent'].checked = true;
+  nodes['workbench-runtime-consent'].listeners.change();
+  assert.equal(nodes['workbench-runtime'].disabled, false, 'explicit consent enables validation in a ready workspace');
+  nodes['workbench-runtime'].disabled = false;
+  nodes['workbench-runtime'].listeners.click = () => {};
+  nodes['workbench-runtime'].click();
+  messages.push({ type: 'workbenchRuntime', scanResult: { findings: [] } });
+  assert.equal(messages.at(-1).type, 'workbenchRuntime');
+  assert.equal(messages.at(-1).scanResult.findings.length, 0, 'without a scan, validation receives no static findings');
+  const simResponse = { mode: 'simulation', coverage: { planned: 2, executed: 1, skipped: 1, notApplicable: 0 }, attacks: [{ attackName: 'SQL fixture', execution: 'executed' }], validations: [{ result: 'not_reproduced' }] };
+  nodes['workbench-simulation-start'].click();
+  assert.equal(messages.at(-1).type, 'workbenchSimulation');
+  listeners.message({ data: { type: 'workbenchSimulation', report: simResponse } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(messages.at(-1).type, 'workbenchSimulation');
+  assert.equal(nodes['workbench-simulation-status'].textContent.includes('synthetic'), true);
+  assert.ok(collectText(nodes['workbench-simulation-output']).includes('SQL fixture'));
+  assert.ok(collectText(nodes['workbench-simulation-output']).includes('Planned: 2'));
 });

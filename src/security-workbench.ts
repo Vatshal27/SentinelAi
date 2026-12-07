@@ -8,6 +8,7 @@ export interface SecurityAPI {
   get(id: string): Promise<SecurityJob>;
 
   cancel(id: string): Promise<SecurityJob>;
+  startRuntimeValidation(id: string): Promise<void>;
 }
 interface ControllerDependencies {
   api: SecurityAPI;
@@ -74,11 +75,35 @@ export class SecurityWorkbenchController {
 
   async startRuntimeValidation(): Promise<void> {
     if (this.disposed) return;
-    if (!this.completedScan || this.completedScan.status !== 'completed') {
-      this.emit({ type: 'workbenchRuntimeError', message: 'Complete a Workbench scan before runtime validation.' });
+    const scanJobId = this.getCurrentJobId();
+    if (scanJobId) {
+      try {
+        await this.deps.api.startRuntimeValidation(scanJobId);
+        this.emit({ type: 'workbenchRuntimeStartAuthorized', scanJobId });
+      } catch {
+        this.emit({ type: 'workbenchRuntimeError', message: 'Could not authorize Project Validation while the scan is running. Retry from the validation button.' });
+      }
       return;
     }
-    this.emit({ type: 'workbenchRuntimeRequest', scanResult: this.completedScan.result, profile: this.completedScan.result?.profile });
+    this.emit({ type: 'workbenchRuntimeRequest',
+      scanResult: this.job?.result, profile: this.completedScan?.result?.profile, scanAvailable: !!this.completedScan });
+  }
+
+  getCurrentJobId(): string | undefined {
+    return this.job?.status === 'running' ? this.job.id : undefined;
+  }
+
+  async getRunningJobCheckpoint(): Promise<{ id: string; result?: Record<string, unknown> } | undefined> {
+    const id = this.getCurrentJobId();
+    if (!id) return undefined;
+    try {
+      const current = await this.deps.api.get(id);
+      if (current.status !== 'running') return undefined;
+      this.job = current;
+      return { id: current.id, result: current.result };
+    } catch {
+      return undefined;
+    }
   }
 
   async cancel(): Promise<void> {

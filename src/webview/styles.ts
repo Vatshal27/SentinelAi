@@ -20,9 +20,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .spin{display:inline-block;animation:spin 1s linear infinite;}
 @keyframes spin{to{transform:rotate(360deg);}}
 /* Security Workbench — dashboard */
-.workbench-card{border:1px solid var(--vscode-panel-border);border-radius:6px;padding:14px;margin:14px 0;background:var(--vscode-editor-background);}
+.workbench-nav{position:sticky;top:0;z-index:5;display:flex;gap:8px;overflow-x:auto;padding:9px 12px;margin:0 0 14px;background:var(--vscode-editor-background);border:1px solid var(--vscode-panel-border);border-radius:8px;}
+.workbench-nav a{white-space:nowrap;color:var(--vscode-textLink-foreground);font-size:11px;font-weight:650;text-decoration:none;padding:5px 8px;border-radius:5px;}
+.workbench-nav a:hover{background:var(--vscode-list-hoverBackground);}
+.workbench-card{border:1px solid var(--vscode-panel-border);border-radius:9px;padding:16px;margin:14px 0;background:var(--vscode-editor-background);scroll-margin-top:58px;box-shadow:0 3px 12px rgba(0,0,0,.08);}
 .workbench-heading{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;padding-bottom:12px;border-bottom:1px solid var(--vscode-panel-border);}
-.workbench-heading h2{font-size:14px;margin:3px 0;}
+.workbench-heading h2{font-size:15px;margin:3px 0;}
 .workbench-heading p{color:var(--vscode-descriptionForeground);font-size:11px;max-width:650px;}
 .workbench-eyebrow{font-size:9px;letter-spacing:1.2px;font-weight:800;color:#58a6ff;}
 .workbench-local-badge{font-size:10px;color:var(--vscode-descriptionForeground);padding:2px 6px;white-space:nowrap;}
@@ -48,6 +51,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .workbench-card select,.workbench-card button{min-height:34px;}
 .workbench-consent,.workbench-runtime-consent{display:flex!important;align-items:flex-start!important;gap:9px!important;line-height:1.5;margin-top:12px;max-width:820px;}
 .workbench-runtime-consent{margin:14px 0;}
+.workbench-runtime-auto{padding:9px 11px;border:1px solid var(--vscode-panel-border);border-radius:6px;max-width:820px;}
+.workbench-runtime-auto input,.workbench-runtime-consent input{flex:0 0 auto;margin-top:3px;}
+.workbench-nav a:focus-visible{outline:2px solid var(--vscode-focusBorder);outline-offset:2px;}
 .runtime-card-workbench{border-left:1px solid var(--vscode-panel-border);}
 .workbench-card button:focus-visible,.workbench-card select:focus-visible{outline:2px solid var(--vscode-focusBorder);outline-offset:2px;}
 .workbench-export{display:flex;align-items:center;gap:10px;margin:10px 0 20px;}

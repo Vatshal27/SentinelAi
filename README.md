@@ -16,6 +16,8 @@ Vatshal/
 The extension is primarily the client. The backend performs the security
 work.
 
+See [CURRENT-STATUS.md](CURRENT-STATUS.md) and [PROGRESS.md](PROGRESS.md) for current status and extension progress. The paired backend is intended to stay loopback-only; see `../backend/CURRENT-STATUS.md` for shared remaining work.
+
 ## Current extension capabilities and limitations
 
 The VS Code extension provides a Security Workbench in its existing report
