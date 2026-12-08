@@ -21,8 +21,8 @@ import {
   SandboxReport,
 } from './types';
 import { createRuntimeReport } from './webview/runtime-report';
-import { mergeProjectReport, ProjectReport, ProjectReportSection, completeProjectReport, compareFindings, recordReportFailure, renderProjectReportMarkdown } from './project-report';
-import { persistUnifiedReport, updatePersistedRetention, deleteOwnedReports, exportPersistedSarif, readPersistedReport, ReportFileAdapter } from './report-persistence';
+import { mergeProjectReport, ProjectReportSection, completeProjectReport, recordReportFailure, renderProjectReportMarkdown } from './project-report';
+import { persistUnifiedReport } from './report-persistence';
 
 import {
   getWebviewHtml,
@@ -47,38 +47,101 @@ let lastWorkbenchResult: Record<string, unknown> | undefined;
 let lastWorkbenchKind: 'scan' | 'runtime' = 'scan';
 let lastWorkbenchSection: ProjectReportSection = 'staticAnalysis';
 
-function projectReportFiles(): { adapter: ReportFileAdapter; jsonPath: string; markdownPath: string } {
-  const folder = vscode.workspace.workspaceFolders?.[0];
-  if (!folder) throw new Error('Open a workspace folder to manage the SentinelAI report.');
-  const at = (name: string) => vscode.Uri.joinPath(folder.uri, name);
-  return {
-    jsonPath: 'sentinelai-report.json',
-    markdownPath: 'sentinelai-report.md',
-    adapter: {
-      read: name => vscode.workspace.fs.readFile(at(name)),
-      write: (name, data) => vscode.workspace.fs.writeFile(at(name), data),
-      delete: name => vscode.workspace.fs.delete(at(name)),
-    },
-  };
-}
 
-async function chooseSarifPath(): Promise<vscode.Uri | undefined> {
-  return vscode.window.showSaveDialog({
-    defaultUri: vscode.workspace.workspaceFolders?.[0] ? vscode.Uri.joinPath(vscode.workspace.workspaceFolders[0].uri, 'sentinelai-report.sarif') : undefined,
-    filters: { 'SARIF report': ['sarif'] },
-    saveLabel: 'Export SARIF',
-  });
-}
+// Debounced supervisor delivery for successfully saved workspace reports.
+// Sending is configured by MAIL_ENABLED in the backend environment.
+let sentinelMailTimer: ReturnType<typeof setTimeout> | undefined;
+let sentinelMailRevision = 0;
+let sentinelMailLastAccepted = '';
 
-async function createReportAdapter(): Promise<ReportFileAdapter> {
-  const folder = vscode.workspace.workspaceFolders?.[0];
-  if (!folder) throw new Error('Open a workspace folder to manage the SentinelAI report.');
-  const at = (name: string) => vscode.Uri.joinPath(folder.uri, name);
-  return {
-    read: name => vscode.workspace.fs.readFile(at(name)),
-    write: (name, data) => vscode.workspace.fs.writeFile(at(name), data),
-    delete: name => vscode.workspace.fs.delete(at(name)),
+function queueSentinelReportEmail(
+  jsonUri: vscode.Uri,
+  markdownUri: vscode.Uri,
+): void {
+  const revision = ++sentinelMailRevision;
+
+  if (sentinelMailTimer) clearTimeout(sentinelMailTimer);
+
+  const deliver = async (attempt: number): Promise<void> => {
+    if (revision !== sentinelMailRevision) return;
+
+    try {
+      const [jsonData, markdownData] = await Promise.all([
+        vscode.workspace.fs.readFile(jsonUri),
+        vscode.workspace.fs.readFile(markdownUri),
+      ]);
+
+      const json = Buffer.from(jsonData).toString('utf8');
+      const markdown = Buffer.from(markdownData).toString('utf8');
+
+      // Identify the report version without exposing its contents.
+      const crypto = await import('node:crypto');
+      const digest = crypto.createHash('sha256')
+        .update(json).update('\0').update(markdown)
+        .digest('hex');
+
+      const workspaceId = crypto.createHash('sha256')
+        .update(jsonUri.toString()).digest('hex');
+
+      if (digest === sentinelMailLastAccepted) return;
+      if (revision !== sentinelMailRevision) return;
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 30000);
+
+      let response: Response;
+      try {
+        response = await fetch(
+          'http://127.0.0.1:3000/api/mail/report',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              workspaceId,
+              json,
+              markdown,
+            }),
+            signal: controller.signal,
+          }
+        );
+      } finally {
+        clearTimeout(timeout);
+      }
+
+      const result = await response.json() as {
+        success?: boolean;
+        mail?: { sent?: boolean; skipped?: boolean };
+        error?: string;
+      };
+
+      if (!response.ok || result.success !== true) {
+        throw new Error(result.error || 'Email delivery failed.');
+      }
+
+      if (revision !== sentinelMailRevision) return;
+
+      if (result.mail?.sent === true) {
+        sentinelMailLastAccepted = digest;
+        console.log('[mail] Workspace security report accepted for delivery.');
+      } else if (result.mail?.skipped === true) {
+        console.log('[mail] Automatic report delivery disabled.');
+      }
+    } catch (error) {
+      console.error('[mail] Automatic report email:', error);
+
+      if (attempt < 3 && revision === sentinelMailRevision) {
+        sentinelMailTimer = setTimeout(
+          () => { void deliver(attempt + 1); },
+          60000,
+        );
+      }
+    }
   };
+
+  sentinelMailTimer = setTimeout(
+    () => { void deliver(1); },
+    60000,
+  );
 }
 
 async function persistProjectReport(section: ProjectReportSection, result: Record<string, unknown>): Promise<string | undefined> {
@@ -91,6 +154,7 @@ async function persistProjectReport(section: ProjectReportSection, result: Recor
     write: async (path, data) => { await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(folder.uri, path), data); },
     delete: async path => { await vscode.workspace.fs.delete(vscode.Uri.joinPath(folder.uri, path)); },
   }, 'sentinelai-report.json', 'sentinelai-report.md', section, result);
+  queueSentinelReportEmail(jsonUri, markdownUri);
   return `${vscode.workspace.asRelativePath(jsonUri)} and ${vscode.workspace.asRelativePath(markdownUri)}`;
 }
 
@@ -293,44 +357,71 @@ function createFixUri(
  * No framework is preferred or hard-coded here.
  * discoverRuntimes() performs the actual detection.
  */
+
 async function resolveProjectRuntime(): Promise<RuntimeInfo> {
-  const runtimes =
-    await discoverRuntimes();
+  // First, use SentinelAI's existing automatic runtime detection.
+  const runtimes = await discoverRuntimes();
 
-  if (!runtimes.length) {
-    throw new Error(
-      'No local HTTP application was detected. Start your project development server first.'
-    );
+  // Prefer a detected local application over fallback ports.
+  for (const runtime of runtimes) {
+    try {
+      const checked = await checkRuntime(runtime.url);
+
+      if (checked.reachable) {
+        selectedRuntime = {
+          ...runtime,
+          reachable: true,
+          statusCode: checked.statusCode,
+        };
+
+        return selectedRuntime;
+      }
+    } catch {
+      // Try the next detected runtime.
+    }
   }
 
-  /*
-   * discoverRuntimes() is responsible for detection
-   * and ranking. We simply use its first detected
-   * runtime.
-   */
-  const runtime =
-    runtimes[0];
+  // Fallback for local development servers such as Live Server,
+  // Vite, Angular, Flask, Django, and other HTTP applications.
+  const candidatePorts = [
+    5500, 5501, 5502,
+    5173, 5174,
+    4200, 4201,
+    8000, 8001,
+    8080, 8081,
+    5000, 5001,
+    3001, 3002,
+  ];
 
-  const checked =
-    await checkRuntime(
-      runtime.url
-    );
+  for (const port of candidatePorts) {
+    const url = `http://127.0.0.1:${port}/`;
 
-  if (!checked.reachable) {
-    throw new Error(
-      `Detected runtime is not reachable: ${runtime.url}`
-    );
+    try {
+      const checked = await checkRuntime(url);
+
+      if (!checked.reachable) {
+        continue;
+      }
+
+      selectedRuntime = {
+        runtime: 'Local HTTP Application',
+        url,
+        port,
+        reachable: true,
+        statusCode: checked.statusCode,
+      } as RuntimeInfo;
+
+      return selectedRuntime;
+    } catch {
+      // Continue searching other ports.
+    }
   }
 
-  selectedRuntime = {
-    ...runtime,
-    reachable: true,
-    statusCode:
-      checked.statusCode,
-  };
-
-  return selectedRuntime;
+  throw new Error(
+    'No local HTTP application was detected. Start your project development server first.'
+  );
 }
+
 
 async function openProjectRuntime(): Promise<void> {
   const runtime =
@@ -351,6 +442,11 @@ export async function activate(
   let panel: vscode.WebviewPanel | null = null;
   let workbench: SecurityWorkbenchController | undefined;
   let workspaceProjectReady = false;
+  // Only a successfully completed Workbench scan can authorize runtime validation.
+  // Associate it with the workspace to prevent reuse after switching projects.
+  let completedWorkbenchScan: { workspaceUri: string; findings: Finding[] } | undefined;
+  let authorizedRuntimeCheckpoint:
+    { scanJobId: string; workspaceUri: string } | undefined;
 
   const statusBar =
     vscode.window.createStatusBarItem(
@@ -400,9 +496,30 @@ export async function activate(
         api: securityAPI,
         collect: async profile => (await collectWorkspaceFiles({ securityProfile: profile }))
           .map(file => ({ path: file.path, content: file.code })),
-        emit: message => panel?.webview.postMessage(message),
+        emit: message => {
+          if (message.type === 'workbenchRuntimeStartAuthorized') {
+            const workspaceUri =
+              vscode.workspace.workspaceFolders?.[0]?.uri.toString();
+            if (workspaceUri && message.scanJobId) {
+              authorizedRuntimeCheckpoint = {
+                scanJobId: String(message.scanJobId),
+                workspaceUri,
+              };
+            }
+          }
+          panel?.webview.postMessage(message);
+        },
         onCompleted: async job => {
           const result = job.result || {};
+          if (job.status === 'completed' && job.kind === 'scan' && Array.isArray(result.findings)) {
+            const workspaceUri = vscode.workspace.workspaceFolders?.[0]?.uri.toString();
+            if (workspaceUri) {
+              completedWorkbenchScan = {
+                workspaceUri,
+                findings: result.findings as Finding[],
+              };
+            }
+          }
 
           const staticResult = result.staticFindings && typeof result.staticFindings === 'object'
             ? { findings: result.staticFindings, coverage: result.coverage, provenance: result.provenance, profile: result.profile }
@@ -532,54 +649,6 @@ export async function activate(
               reason: workspaceProjectReady ? '' : 'This workspace contains no supported project source files. Open a source-code project before scanning.',
             } });
           }
-          if (message.type === 'workbenchReportRetention') {
-            try {
-              const files = projectReportFiles();
-              const report = await updatePersistedRetention(files.adapter, files.jsonPath, files.markdownPath, Number(message.days));
-              panel.webview.postMessage({ type: 'workbenchProjectReportUpdated', path: 'sentinelai-report.json and sentinelai-report.md', reason: `Retention set to ${report.retentionDays} days.` });
-            } catch (error) { panel.webview.postMessage({ type: 'workbenchProjectReportError', message: error instanceof Error ? error.message : String(error) }); }
-            return;
-          }
-          if (message.type === 'workbenchReportDelete') {
-            try {
-              const files = projectReportFiles();
-              const answer = await vscode.window.showWarningMessage('Delete the recognized SentinelAI JSON and Markdown reports from this workspace?', { modal: true }, 'Delete reports');
-              if (answer !== 'Delete reports') return;
-              await deleteOwnedReports(files.adapter, files.jsonPath, files.markdownPath);
-              panel.webview.postMessage({ type: 'workbenchProjectReportUpdated', path: 'SentinelAI reports', reason: 'Recognized report files deleted.' });
-            } catch (error) { panel.webview.postMessage({ type: 'workbenchProjectReportError', message: error instanceof Error ? error.message : String(error) }); }
-            return;
-          }
-          if (message.type === 'workbenchReportBaseline') {
-            try {
-              const files = projectReportFiles();
-              const previous = await readPersistedReport(files.adapter, files.jsonPath);
-              const oldResult = previous.sections[lastWorkbenchSection]?.result || {};
-              const currentFindings = (lastWorkbenchResult?.findings || lastWorkbenchResult?.llmFindings || []) as unknown[];
-              const oldFindings = (oldResult.findings || oldResult.llmFindings || []) as unknown[];
-              panel.webview.postMessage({ type: 'workbenchBaselineResult', baseline: compareFindings(currentFindings, oldFindings) });
-            } catch (error) { panel.webview.postMessage({ type: 'workbenchProjectReportError', message: error instanceof Error ? error.message : String(error) }); }
-            return;
-          }
-          if (message.type === 'workbenchReportSarif') {
-            try {
-              const files = projectReportFiles();
-              const uri = await chooseSarifPath();
-              if (!uri) return;
-              const previous = await vscode.workspace.fs.readFile(uri).then(data => data, error => {
-                if ((error as { code?: string }).code === 'FileNotFound') return undefined;
-                throw error;
-              });
-              if (previous) {
-                const answer = await vscode.window.showWarningMessage('The selected SARIF file exists. Replace it?', { modal: true }, 'Replace');
-                if (answer !== 'Replace') return;
-              }
-              const relative = vscode.workspace.asRelativePath(uri);
-              await exportPersistedSarif(files.adapter, files.jsonPath, relative);
-              panel.webview.postMessage({ type: 'workbenchProjectReportUpdated', path: relative, reason: 'SARIF 2.1.0 exported.' });
-            } catch (error) { panel.webview.postMessage({ type: 'workbenchProjectReportError', message: error instanceof Error ? error.message : String(error) }); }
-            return;
-          }
           if (message.type === 'workbenchStart') {
             await workbench?.start({
               kind: message.kind,
@@ -589,24 +658,36 @@ export async function activate(
           }
 
           if (message.type === 'workbenchSimulation') {
+            panel.webview.postMessage({
+              type: 'workbenchSimulationStarted',
+            });
+
             try {
-              panel.webview.postMessage({ type: 'workbenchSimulationStarted' });
-              const report = await runSandbox(Array.isArray(message.findings) ? message.findings as Finding[] : [], 'simulation');
-              lastWorkbenchResult = report as unknown as Record<string, unknown>;
-              lastWorkbenchKind = 'runtime';
-              lastWorkbenchSection = 'safeSimulation';
-              await persistCompletedResult('safeSimulation', lastWorkbenchResult, panel || undefined);
-              panel.webview.postMessage({ type: 'workbenchSimulation', status: 'completed', report });
-              panel.webview.postMessage({ type: 'workbenchSimulationPersisted' });
+              const report = await runSandbox([], 'simulation');
+
+              await persistCompletedResult(
+                'safeSimulation',
+                report as unknown as Record<string, unknown>,
+                panel
+              );
+
+              panel.webview.postMessage({
+                type: 'workbenchSimulation',
+                report,
+              });
             } catch (error) {
-              panel.webview.postMessage({ type: 'workbenchSimulationError', message: error instanceof Error ? error.message : String(error) });
+              panel.webview.postMessage({
+                type: 'workbenchSimulationError',
+                message: error instanceof Error
+                  ? error.message
+                  : String(error),
+              });
             }
           }
 
           if (message.type === 'workbenchRuntimeRequest') {
             await workbench?.startRuntimeValidation();
           }
-
           if (message.type === 'workbenchHostTest') {
             if (process.env.SENTINELAI_HOST_TEST !== '1') return;
             try {
@@ -630,37 +711,59 @@ export async function activate(
           }
           if (message.type === 'workbenchRuntime') {
             try {
-              const scanResult = message.scanResult;
-              const scanFindings = Array.isArray(scanResult?.findings)
-                ? scanResult.findings
-                : Array.isArray(lastWorkbenchResult?.findings) && lastWorkbenchResult.kind !== 'runtime'
-                  ? lastWorkbenchResult.findings
-                  : cachedResults?.findings;
-              const runtime = await resolveProjectRuntime();
-              if (message.scanJobId) {
-                const currentJob = await securityAPI.get(String(message.scanJobId));
-                const result = currentJob.result || scanResult;
-                const findings = Array.isArray(result?.findings) ? result.findings as Finding[] : [];
-                if (!findings.length && !Array.isArray(result?.findings)) throw new Error('The running scan checkpoint is not available yet.');
-                const report = await runSandbox(findings, 'project-validation', runtime.url);
-                const runtimeResult = createRuntimeReport(report);
-                await persistCompletedResult('projectValidation', runtimeResult, panel || undefined);
-                panel?.webview.postMessage({ type: 'workbenchRuntime', status: 'completed', report: runtimeResult });
-              } else {
-                const report = await runSandbox(Array.isArray(scanFindings) ? scanFindings : [], 'project-validation', runtime.url);
-                lastWorkbenchResult = createRuntimeReport(report);
-                lastWorkbenchKind = 'runtime';
-                lastWorkbenchSection = 'projectValidation';
-                await persistCompletedResult('projectValidation', lastWorkbenchResult, panel || undefined);
-                panel?.webview.postMessage({ type: 'workbenchRuntime', status: 'completed', report: lastWorkbenchResult });
+              const requestedJobId =
+                typeof message.scanJobId === 'string'
+                  ? message.scanJobId
+                  : undefined;
+
+              if (requestedJobId) {
+                const workspaceUri =
+                  vscode.workspace.workspaceFolders?.[0]?.uri.toString();
+
+                if (!authorizedRuntimeCheckpoint ||
+                    authorizedRuntimeCheckpoint.scanJobId !== requestedJobId ||
+                    authorizedRuntimeCheckpoint.workspaceUri !== workspaceUri) {
+                  throw new Error(
+                    'Project Validation was not authorized for this scan and workspace.'
+                  );
+                }
+
+                authorizedRuntimeCheckpoint = undefined;
               }
+
+              const currentWorkspaceUri = vscode.workspace.workspaceFolders?.[0]?.uri.toString();
+              const activeCheckpoint = message.scanJobId
+                ? await workbench?.getRunningJobCheckpoint()
+                : undefined;
+              const authorizedCheckpoint =
+                activeCheckpoint &&
+                activeCheckpoint.id === message.scanJobId &&
+                activeCheckpoint.result?.kind === 'scan' &&
+                Array.isArray(activeCheckpoint.result?.findings);
+              const completedScanValid =
+                completedWorkbenchScan &&
+                completedWorkbenchScan.workspaceUri === currentWorkspaceUri;
+
+              if (!currentWorkspaceUri || (!authorizedCheckpoint && !completedScanValid)) {
+                throw new Error('Complete a Workbench scan or use an active scan checkpoint before Project Validation.');
+              }
+
+              const scanFindings = authorizedCheckpoint
+                ? activeCheckpoint.result!.findings as Finding[]
+                : completedWorkbenchScan!.findings;
+              const runtime = await resolveProjectRuntime();
+              const report = await runSandbox(scanFindings, 'project-validation', runtime.url);
+              lastWorkbenchResult = createRuntimeReport(report);
+              lastWorkbenchKind = 'runtime';
+              lastWorkbenchSection = 'projectValidation';
+              await persistCompletedResult('projectValidation', lastWorkbenchResult, panel || undefined);
+              panel?.webview.postMessage({ type: 'workbenchRuntime', status: 'completed', report: lastWorkbenchResult });
             } catch (error) {
               const message = error instanceof Error ? error.message : String(error);
               await persistReportFailure('projectValidation', message, panel || undefined);
               panel?.webview.postMessage({ type: 'workbenchRuntimeError', message });
             }
           }
-
 
           if (message.type === 'workbenchCancel') {
             await workbench?.cancel();
@@ -1376,7 +1479,7 @@ async function scanWorkspace(
       fileNames,
     };
     lastWorkbenchResult = { kind: 'scan', provenance: { mode: 'legacy-workspace-analysis', synthetic: false }, findings, filesScanned,
-      coverage: [{ check: 'source', status: legacyScannerCoverage.status === 'complete' ? 'tested' : 'inconclusive', filesTested: legacyScannerCoverage.filesScanned ?? filesScanned,
+      coverage: [{ check: 'source', status: legacyScannerCoverage.status === 'complete' ? 'tested' : '', filesTested: legacyScannerCoverage.filesScanned ?? filesScanned,
         tools: legacyScannerCoverage.tools || null,
         reason: legacyScannerCoverage.reason || (legacyScannerCoverage.status === 'complete' ? 'Configured static scanners completed.' : 'Static scanner did not report complete per-tool coverage.') }] };
     lastWorkbenchKind = 'scan';

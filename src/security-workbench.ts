@@ -78,10 +78,26 @@ export class SecurityWorkbenchController {
     const scanJobId = this.getCurrentJobId();
     if (scanJobId) {
       try {
-        await this.deps.api.startRuntimeValidation(scanJobId);
+        let authorized = false;
+        let lastError: unknown;
+        for (let attempt = 0; attempt < 10; attempt++) {
+          if (this.disposed) return;
+          try {
+            await this.deps.api.startRuntimeValidation(scanJobId);
+            authorized = true;
+            break;
+          } catch (error) {
+            lastError = error;
+            const status = (error as { response?: { status?: number } })?.response?.status;
+            if (status !== 409) throw error;
+            await new Promise(resolve => setTimeout(resolve, 300));
+          }
+        }
+        if (!authorized) throw lastError || new Error('Authorization checkpoint unavailable.');
         this.emit({ type: 'workbenchRuntimeStartAuthorized', scanJobId });
-      } catch {
-        this.emit({ type: 'workbenchRuntimeError', message: 'Could not authorize Project Validation while the scan is running. Retry from the validation button.' });
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        this.emit({ type: 'workbenchRuntimeError', message: 'Project Validation authorization failed: ' + detail });
       }
       return;
     }

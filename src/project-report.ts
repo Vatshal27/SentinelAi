@@ -207,7 +207,7 @@ export function renderProjectReportMarkdown(report: ProjectReport): string {
         ['Findings recorded', findings.length || summary.findings || 0, section === 'safeSimulation' ? 'Synthetic fixture observations are separate; they are not project findings.' : 'Findings passed to this validation run.'],
         [section === 'safeSimulation' ? 'Synthetic signals reproduced' : 'Runtime vulnerabilities confirmed', section === 'safeSimulation' ? summary.syntheticConfirmed ?? confirmed : summary.confirmed ?? confirmed, section === 'safeSimulation' ? 'Controlled fixture detections; not project findings.' : 'Confirmed only when runtime evidence met the verdict criteria.'],
         ['Observed exposure locations', uniqueLeaks.length || summary.observedExposures || 0, uniqueLeaks.length ? 'Categories and masked indicators shown below; raw response bodies are not included.' : 'No exposure records were included in this result.'],
-        ['Planned / executed / skipped', `${planned} / ${executed} / ${skipped}`, 'Execution is distinct from verdict. Skipped and inapplicable probes are not negative results.'],
+        ['Planned / executed / skipped', `${planned} / ${executed} / ${skipped}`, 'Execution is distinct from verdict. .'],
         ['Inconclusive / not reproduced', `${summary.inconclusive ?? countVerdict(validations, ['inconclusive'])} / ${summary.notReproduced ?? countVerdict(validations, ['not_reproduced'])}`, 'A non-reproduced check does not establish absence.'],
         ['Not applicable / failed / unknown', `${notApplicable} / ${failed} / ${unknown}`, 'These states reduce effective coverage and are not successes.'],
       ]));

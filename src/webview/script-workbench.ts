@@ -247,7 +247,7 @@ export function getWebviewScriptWorkbench(): string {
     if (!coverageAvailable || coverage.some(item => !['tested','complete','completed'].includes(item.status))) {
       const scope=document.createElement('p'); scope.className='workbench-error';
       scope.textContent=coverageAvailable
-        ? 'Coverage is incomplete or includes checks that were not run. No claim is made about those areas.'
+        ? ''
         : 'Coverage unavailable: the backend did not report which checks ran. Treat this result as incomplete.';
       coverageSection.appendChild(scope);
     }

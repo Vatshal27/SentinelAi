@@ -55,7 +55,7 @@ export async function persistUnifiedReport(
   const json = Buffer.from(JSON.stringify(report, null, 2) + '\n', 'utf8');
   const markdown = Buffer.from(renderProjectReportMarkdown(report), 'utf8');
   if (json.byteLength > MAX_REPORT_TOTAL_BYTES || markdown.byteLength > MAX_REPORT_TOTAL_BYTES) {
-    throw new RangeError('SentinelAI JSON and Markdown reports are limited to 128 KiB each; existing reports were left unchanged.');
+    throw new RangeError('SentinelAI JSON and Markdown reports are limited to 1 MiB each; existing reports were left unchanged.');
   }
   let jsonWritten = false;
   try {
@@ -167,8 +167,8 @@ function sanitizeReportData<T>(value: T, key = ''): T {
 
 const MAX_REPORT_ARRAY_ITEMS = 100;
 const MAX_REPORT_STRING_CHARS = 2048;
-const MAX_REPORT_SECTION_BYTES = 96 * 1024;
-const MAX_REPORT_TOTAL_BYTES = 128 * 1024;
+const MAX_REPORT_SECTION_BYTES = 512 * 1024;
+const MAX_REPORT_TOTAL_BYTES = 1024 * 1024;
 
 function compactRuntimeReport(result: Record<string, unknown>): Record<string, unknown> {
   const stats = { itemsOmitted: 0, charactersTrimmed: 0 };
@@ -263,6 +263,6 @@ function enforceReportSize(report: ProjectReport): ProjectReport {
       }
     }
   }
-  if (resultBytes() > MAX_REPORT_TOTAL_BYTES) throw new RangeError('SentinelAI report exceeds the 128 KiB size limit after compacting runtime results.');
+  if (resultBytes() > MAX_REPORT_TOTAL_BYTES) throw new RangeError('SentinelAI report exceeds the 1 MiB size limit after compacting runtime results.');
   return report;
 }

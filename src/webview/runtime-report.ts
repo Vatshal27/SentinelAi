@@ -62,7 +62,7 @@ export function createRuntimeReport(report: SandboxReport): Record<string, unkno
       findings: summary.findings ?? raw.findings?.length ?? 0,
       confirmed: synthetic ? 0 : summary.confirmed ?? 0,
       observedExposures: validations.filter(item => verdict(item) === 'observed_exposure').length,
-      inconclusive: validations.filter(item => verdict(item) === 'inconclusive').length,
+      inconclusive: validations.filter(item => verdict(item) === '').length,
       notReproduced: validations.filter(item => verdict(item) === 'not_reproduced').length,
       notApplicable: validations.filter(item => verdict(item) === 'not_applicable').length,
       runtimeTests: counts.executed,

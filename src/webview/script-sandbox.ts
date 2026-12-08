@@ -123,10 +123,6 @@ export function getWebviewScriptSandbox(): string {
       }
     }
 
-    /* -------------------------------- */
-    /* Runtime target                   */
-    /* -------------------------------- */
-
     html +=
       '<div class="mock-browser">';
 
